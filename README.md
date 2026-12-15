@@ -1,24 +1,42 @@
-[ansible离线快速部署k8s](https://github.com/easzlab/kubeasz )
+# Kubernetes 学习与实战笔记
 
+个人 Kubernetes 精简实战文档、Helm v3 速查与常用运维脚本（适配现代 Kubernetes 1.26+ / 1.30+ 环境）。
+
+## 目录导航
+
+| 目录 / 文件 | 说明 | 状态 |
+| :--- | :--- | :--- |
+| [wsl-k8s/README.md](./wsl-k8s/README.md) | **WSL2 内部安装部署 Kubernetes 实战文档** | 预留位置（待补充） |
+| [helm/README.md](./helm/README.md) | Helm v3 仓库管理、Release 生命周期与 Chart 调试速查 | 已更新 |
+| [scripts/delete_stuck_ns.sh](./scripts/delete_stuck_ns.sh) | 实用运维脚本：强制清理卡死在 `Terminating` 的 Namespace | 已更新 |
+
+## 常用集群基础操作速查
+
+### 控制平面节点允许调度 Pod（单节点 / 本地测试集群常用）
+
+```bash
+# 查看节点与污点
+kubectl get nodes
+kubectl describe node <node-name> | grep -i taints
+
+# 移除控制平面节点污点，允许调度普通 Pod（K8s 1.24+）
+kubectl taint nodes --all node-role.kubernetes.io/control-plane-
+
+# 节点维护：标记不可调度 / 恢复可调度
+kubectl cordon <node-name>
+kubectl uncordon <node-name>
 ```
-单master多node，生产默认不将master作为资源分配节点  
-kubectl get nodes  
-NAME            STATUS                     ROLES    AGE   VERSION  
-192.168.2.133   Ready,SchedulingDisabled   master   38m   v1.13.5  
-192.168.2.134   Ready                      node     38m   v1.13.5  
-192.168.2.135   Ready                      node     38m   v1.13.5  
 
+### 日常高频排查命令
 
-#https://github.com/kubernetes/kops/issues/639  
-#kubectl patch node MASTER_NAME -p '{"spec":{"unschedulable":true}}'   master不作为资源节点分配  
+```bash
+# 查看全集群核心资源状态
+kubectl get nodes,pods,svc,ingress -A
 
-[root~] $kubectl patch node 192.168.2.133 -p '{"spec":{"unschedulable":false}}' #将master作为资源节点分配  
-node/192.168.2.133 patched  
+# 查看异常事件（按时间排序）
+kubectl get events -A --sort-by='.lastTimestamp'
 
-
-[root~] $kubectl get nodes  
-NAME            STATUS   ROLES    AGE   VERSION  
-192.168.2.133   Ready    master   39m   v1.13.5  
-192.168.2.134   Ready    node     39m   v1.13.5  
-192.168.2.135   Ready    node     39m   v1.13.5  
+# 实时查看 Pod 日志（含崩溃前上一个容器日志）
+kubectl logs -f <pod-name> -n <namespace>
+kubectl logs --previous <pod-name> -n <namespace>
 ```
