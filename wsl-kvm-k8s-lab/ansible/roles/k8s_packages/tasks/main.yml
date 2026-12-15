@@ -1,0 +1,48 @@
+---
+- name: Ensure /etc/apt/keyrings directory exists
+  ansible.builtin.file:
+    path: /etc/apt/keyrings
+    state: directory
+    mode: "0755"
+
+- name: Download official Kubernetes APT signing key (v{{ k8s_minor_version }})
+  ansible.builtin.shell: |
+    set -euo pipefail
+    {% if vm_proxy_url | length > 0 %}
+    export http_proxy="{{ vm_proxy_url }}" https_proxy="{{ vm_proxy_url }}"
+    {% endif %}
+    curl -fsSL "https://pkgs.k8s.io/core:/stable:/v{{ k8s_minor_version }}/deb/Release.key" \
+      | gpg --dearmor --yes -o /etc/apt/keyrings/kubernetes-apt-keyring.gpg
+    chmod 644 /etc/apt/keyrings/kubernetes-apt-keyring.gpg
+  args:
+    creates: /etc/apt/keyrings/kubernetes-apt-keyring.gpg
+
+- name: Configure official Kubernetes APT repository (v{{ k8s_minor_version }})
+  ansible.builtin.copy:
+    dest: /etc/apt/sources.list.d/kubernetes.list
+    mode: "0644"
+    content: |
+      deb [signed-by=/etc/apt/keyrings/kubernetes-apt-keyring.gpg] https://pkgs.k8s.io/core:/stable:/v{{ k8s_minor_version }}/deb/ /
+
+- name: Install kubelet, kubeadm, and kubectl
+  ansible.builtin.apt:
+    update_cache: true
+    name:
+      - kubelet
+      - kubeadm
+      - kubectl
+    state: present
+
+- name: Hold Kubernetes packages to prevent unintended apt upgrades
+  ansible.builtin.dpkg_selections:
+    name: "{{ item }}"
+    selection: hold
+  loop:
+    - kubelet
+    - kubeadm
+    - kubectl
+
+- name: Enable kubelet service
+  ansible.builtin.systemd:
+    name: kubelet
+    enabled: true

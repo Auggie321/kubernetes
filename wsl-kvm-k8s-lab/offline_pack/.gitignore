@@ -1,0 +1,19 @@
+# Ignore all offline binary/image payloads while keeping directory skeleton & README
+images/*
+!images/.gitkeep
+tools/*
+!tools/.gitkeep
+containers/*
+!containers/.gitkeep
+packages/*
+!packages/.gitkeep
+
+*.qcow2
+*.img
+*.iso
+*.tar
+*.tar.gz
+*.tgz
+*.deb
+*.rpm
+*.bin

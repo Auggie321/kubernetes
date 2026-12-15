@@ -1,0 +1,55 @@
+---
+- name: Render kubeadm-config.yaml
+  ansible.builtin.template:
+    src: kubeadm-config.yaml.j2
+    dest: /etc/kubernetes/kubeadm-config.yaml
+    mode: "0644"
+
+- name: Check if control plane is already initialized
+  ansible.builtin.stat:
+    path: /etc/kubernetes/manifests/kube-apiserver.yaml
+  register: cp_initialized
+
+- name: Initialize Kubernetes control plane with kubeadm
+  ansible.builtin.command: kubeadm init --config /etc/kubernetes/kubeadm-config.yaml --upload-certs
+  when: not cp_initialized.stat.exists
+  environment:
+    NO_PROXY: "{{ no_proxy_list }}"
+    no_proxy: "{{ no_proxy_list }}"
+
+- name: Ensure /root/.kube directory exists
+  ansible.builtin.file:
+    path: /root/.kube
+    state: directory
+    mode: "0700"
+
+- name: Copy admin.conf to /root/.kube/config
+  ansible.builtin.copy:
+    src: /etc/kubernetes/admin.conf
+    dest: /root/.kube/config
+    remote_src: true
+    mode: "0600"
+
+- name: Fetch admin.conf to WSL2 .runtime/kubeconfig
+  ansible.builtin.fetch:
+    src: /etc/kubernetes/admin.conf
+    dest: "{{ local_runtime_dir }}/kubeconfig"
+    flat: true
+
+- name: Remove control-plane NoSchedule taint in allinone mode so all workloads can schedule
+  when: cluster_mode == 'allinone'
+  ansible.builtin.shell: |
+    kubectl --kubeconfig=/etc/kubernetes/admin.conf taint nodes --all node-role.kubernetes.io/control-plane- || true
+    kubectl --kubeconfig=/etc/kubernetes/admin.conf label node "{{ cp_name }}" node-role.kubernetes.io/worker="" --overwrite || true
+  changed_when: false
+
+- name: Generate worker join command
+  when: cluster_mode != 'allinone'
+  ansible.builtin.command: kubeadm token create --print-join-command
+  register: kubeadm_join_cmd
+  changed_when: false
+
+- name: Store join command as fact
+  when: cluster_mode != 'allinone'
+  ansible.builtin.set_fact:
+    k8s_join_command: "{{ kubeadm_join_cmd.stdout }}"

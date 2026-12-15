@@ -1,0 +1,33 @@
+apiVersion: kubeadm.k8s.io/v1beta4
+kind: InitConfiguration
+localAPIEndpoint:
+  advertiseAddress: "{{ cp_ip }}"
+  bindPort: 6443
+nodeRegistration:
+  name: "{{ cp_name }}"
+  criSocket: unix:///run/containerd/containerd.sock
+  kubeletExtraArgs:
+    - name: node-ip
+      value: "{{ cp_ip }}"
+{% if cni_plugin == 'cilium' %}
+skipPhases:
+  - addon/kube-proxy
+{% endif %}
+---
+apiVersion: kubeadm.k8s.io/v1beta4
+kind: ClusterConfiguration
+clusterName: k8s-lab
+controlPlaneEndpoint: "{{ cp_ip }}:6443"
+networking:
+  podSubnet: "{{ pod_cidr }}"
+  serviceSubnet: "{{ svc_cidr }}"
+  dnsDomain: cluster.local
+controllerManager:
+  extraArgs:
+    - name: cluster-signing-duration
+      value: "{{ (cert_validity_days | int) * 24 }}h"
+---
+apiVersion: kubelet.config.k8s.io/v1beta1
+kind: KubeletConfiguration
+cgroupDriver: systemd
+serverTLSBootstrap: false

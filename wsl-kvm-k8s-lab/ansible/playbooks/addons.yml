@@ -1,0 +1,7 @@
+---
+- name: Deploy / Reconcile Kubernetes Addons
+  hosts: control_plane
+  become: false
+  roles:
+    - role: k8s_addons
+      tags: [addons]

@@ -1,0 +1,56 @@
+# ==============================================================================
+# Global .gitignore for Kubernetes Lab & Notes Repository
+# Prevents private configs, SSH keys, kubeconfigs, VM disks, and offline packs
+# from ever being committed to GitHub.
+# ==============================================================================
+
+# Local user configs & secrets
+**/config.env
+**/.env
+**/.env.local
+**/kubeconfig
+**/admin.conf
+**/super-admin.conf
+**/*.key
+**/*.pem
+**/id_ed25519*
+**/id_rsa*
+
+# Runtime generated artifacts & caches
+**/.runtime/
+**/.cache/
+**/__pycache__/
+**/*.pyc
+
+# Offline pack binary/image payloads (preserve directory skeleton, README, .gitkeep)
+**/offline_pack/images/*
+!**/offline_pack/images/.gitkeep
+**/offline_pack/tools/*
+!**/offline_pack/tools/.gitkeep
+**/offline_pack/containers/*
+!**/offline_pack/containers/.gitkeep
+**/offline_pack/packages/*
+!**/offline_pack/packages/.gitkeep
+
+# Large binary / VM / archive files
+*.qcow2
+*.img
+*.vmdk
+*.vdi
+*.iso
+*.tar
+*.tar.gz
+*.tgz
+*.deb
+*.rpm
+*.zip
+
+# OS & Editor junk
+.DS_Store
+Thumbs.db
+desktop.ini
+.vscode/
+.idea/
+*.swp
+*.swo
+*~

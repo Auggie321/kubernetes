@@ -1,0 +1,189 @@
+---
+- name: Install Cilium CNI with native L2 LoadBalancer (default)
+  when: cni_plugin == 'cilium'
+  delegate_to: localhost
+  ansible.builtin.shell: |
+    set -euo pipefail
+    export KUBECONFIG="{{ local_runtime_dir }}/kubeconfig"
+    if helm -n kube-system list --pending -q 2>/dev/null | grep -qx cilium; then
+      helm -n kube-system uninstall cilium || true
+      kubectl wait --for=delete namespace/cilium-secrets --timeout=60s 2>/dev/null || true
+    fi
+    helm repo add cilium https://helm.cilium.io/ --force-update >/dev/null
+    helm repo update cilium >/dev/null
+    helm upgrade --install cilium cilium/cilium \
+      --namespace kube-system \
+      --set kubeProxyReplacement=true \
+      --set k8sServiceHost="{{ cp_ip }}" \
+      --set k8sServicePort=6443 \
+      --set l2announcements.enabled=true \
+      --set externalIPs.enabled=true \
+      --set gatewayAPI.enabled=false \
+      --set operator.replicas=1 \
+      --set ipam.operator.clusterPoolIPv4PodCIDRList[0]="{{ pod_cidr }}" \
+      --set hubble.enabled={{ enable_hubble | lower }} \
+      --set hubble.relay.enabled={{ enable_hubble | lower }} \
+      --set hubble.ui.enabled={{ enable_hubble | lower }} \
+      --wait --timeout 8m
+
+    kubectl -n kube-system rollout status daemonset/cilium --timeout=300s
+
+    cat <<EOF | kubectl apply -f -
+    apiVersion: cilium.io/v2alpha1
+    kind: CiliumLoadBalancerIPPool
+    metadata:
+      name: lab-lb-pool
+    spec:
+      blocks:
+        - start: "{{ lb_ip_start }}"
+          stop: "{{ lb_ip_end }}"
+    ---
+    apiVersion: cilium.io/v2alpha1
+    kind: CiliumL2AnnouncementPolicy
+    metadata:
+      name: lab-l2-policy
+    spec:
+      interfaces:
+        - ^eth0$
+      externalIPs: true
+      loadBalancerIPs: true
+    EOF
+  args:
+    executable: /bin/bash
+
+- name: Install Calico CNI + MetalLB L2 (optional alternative)
+  when: cni_plugin == 'calico'
+  delegate_to: localhost
+  ansible.builtin.shell: |
+    set -euo pipefail
+    export KUBECONFIG="{{ local_runtime_dir }}/kubeconfig"
+    helm repo add projectcalico https://docs.tigera.io/calico/charts --force-update >/dev/null
+    helm repo add metallb https://metallb.github.io/metallb --force-update >/dev/null
+    helm repo update projectcalico metallb >/dev/null
+
+    helm upgrade --install calico projectcalico/tigera-operator \
+      --namespace tigera-operator --create-namespace \
+      --set installation.calicoNetwork.ipPools[0].cidr="{{ pod_cidr }}" \
+      --set installation.calicoNetwork.ipPools[0].encapsulation=VXLAN \
+      --wait --timeout 8m
+
+    helm upgrade --install metallb metallb/metallb \
+      --namespace metallb-system --create-namespace \
+      --wait --timeout 5m
+
+    cat <<EOF | kubectl apply -f -
+    apiVersion: metallb.io/v1beta1
+    kind: IPAddressPool
+    metadata:
+      name: lab-lb-pool
+      namespace: metallb-system
+    spec:
+      addresses:
+        - "{{ lb_ip_start }}-{{ lb_ip_end }}"
+    ---
+    apiVersion: metallb.io/v1beta1
+    kind: L2Advertisement
+    metadata:
+      name: lab-l2-adv
+      namespace: metallb-system
+    spec:
+      ipAddressPools:
+        - lab-lb-pool
+    EOF
+  args:
+    executable: /bin/bash
+
+- name: Wait for all 3 cluster nodes to reach Ready state
+  delegate_to: localhost
+  ansible.builtin.shell: |
+    set -euo pipefail
+    export KUBECONFIG="{{ local_runtime_dir }}/kubeconfig"
+    kubectl wait --for=condition=Ready nodes --all --timeout=300s
+  args:
+    executable: /bin/bash
+
+- name: Install Envoy Gateway (CNCF Gateway API)
+  when: enable_envoy_gateway | bool
+  delegate_to: localhost
+  ansible.builtin.shell: |
+    set -euo pipefail
+    export KUBECONFIG="{{ local_runtime_dir }}/kubeconfig"
+    if helm -n envoy-gateway-system list --pending -q 2>/dev/null | grep -qx eg; then
+      helm -n envoy-gateway-system uninstall eg || true
+    fi
+    helm upgrade --install eg oci://docker.io/envoyproxy/gateway-helm \
+      --namespace envoy-gateway-system --create-namespace \
+      --wait --timeout 8m
+
+    cat <<EOF | kubectl apply -f -
+    apiVersion: gateway.networking.k8s.io/v1
+    kind: GatewayClass
+    metadata:
+      name: eg
+    spec:
+      controllerName: gateway.envoyproxy.io/gatewayclass-controller
+    EOF
+  args:
+    executable: /bin/bash
+
+- name: Install default local-path-provisioner StorageClass
+  when: storage_backend == 'local-path'
+  delegate_to: localhost
+  ansible.builtin.shell: |
+    set -euo pipefail
+    export KUBECONFIG="{{ local_runtime_dir }}/kubeconfig"
+    kubectl apply -f "{{ local_path_manifest_url }}"
+    kubectl -n local-path-storage rollout status deployment/local-path-provisioner --timeout=180s
+    kubectl patch storageclass local-path \
+      -p '{"metadata":{"annotations":{"storageclass.kubernetes.io/is-default-class":"true"}}}'
+  args:
+    executable: /bin/bash
+
+- name: Install csi-driver-nfs StorageClass (when STORAGE_BACKEND=nfs)
+  when: storage_backend == 'nfs'
+  delegate_to: localhost
+  ansible.builtin.shell: |
+    set -euo pipefail
+    export KUBECONFIG="{{ local_runtime_dir }}/kubeconfig"
+    NFS_SRV="{{ external_nfs_server if (external_nfs_server | length > 0) else cp_ip }}"
+    NFS_SHARE="{{ external_nfs_path if (external_nfs_path | length > 0) else '/srv/nfs/k8s' }}"
+
+    helm repo add csi-driver-nfs https://raw.githubusercontent.com/kubernetes-csi/csi-driver-nfs/master/charts --force-update >/dev/null
+    helm repo update csi-driver-nfs >/dev/null
+    helm upgrade --install csi-driver-nfs csi-driver-nfs/csi-driver-nfs \
+      --namespace kube-system \
+      --wait --timeout 5m
+
+    cat <<EOF | kubectl apply -f -
+    apiVersion: storage.k8s.io/v1
+    kind: StorageClass
+    metadata:
+      name: nfs-csi
+      annotations:
+        storageclass.kubernetes.io/is-default-class: "true"
+    provisioner: nfs.csi.k8s.io
+    parameters:
+      server: "${NFS_SRV}"
+      share: "${NFS_SHARE}"
+    reclaimPolicy: Delete
+    volumeBindingMode: Immediate
+    mountOptions:
+      - nfsvers=4.1
+    EOF
+  args:
+    executable: /bin/bash
+
+- name: Install metrics-server
+  when: enable_metrics_server | bool
+  delegate_to: localhost
+  ansible.builtin.shell: |
+    set -euo pipefail
+    export KUBECONFIG="{{ local_runtime_dir }}/kubeconfig"
+    helm repo add metrics-server https://kubernetes-sigs.github.io/metrics-server/ --force-update >/dev/null
+    helm repo update metrics-server >/dev/null
+    helm upgrade --install metrics-server metrics-server/metrics-server \
+      --namespace kube-system \
+      --set args[0]=--kubelet-insecure-tls \
+      --wait --timeout 5m
+  args:
+    executable: /bin/bash

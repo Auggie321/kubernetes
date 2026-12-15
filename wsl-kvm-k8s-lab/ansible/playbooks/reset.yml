@@ -1,0 +1,25 @@
+---
+- name: Reset Kubernetes Cluster on All Nodes (Preserves VMs)
+  hosts: k8s_cluster
+  become: true
+  tasks:
+    - name: Run kubeadm reset
+      ansible.builtin.command: kubeadm reset -f
+      ignore_errors: true
+
+    - name: Clean CNI and Kubernetes state directories
+      ansible.builtin.file:
+        path: "{{ item }}"
+        state: absent
+      loop:
+        - /etc/cni/net.d
+        - /etc/kubernetes/pki
+        - /var/lib/etcd
+        - /var/lib/cni
+        - /root/.kube
+
+    - name: Restart containerd
+      ansible.builtin.systemd:
+        name: containerd
+        state: restarted
+      ignore_errors: true

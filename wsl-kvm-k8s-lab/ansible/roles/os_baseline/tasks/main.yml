@@ -1,0 +1,92 @@
+---
+- name: Configure APT proxy when vm_proxy_url is set
+  ansible.builtin.copy:
+    dest: /etc/apt/apt.conf.d/99k8s-lab-proxy
+    mode: "0644"
+    content: |
+      Acquire::http::Proxy "{{ vm_proxy_url }}";
+      Acquire::https::Proxy "{{ vm_proxy_url }}";
+  when: vm_proxy_url | length > 0
+
+- name: Remove APT proxy config when running in direct mode
+  ansible.builtin.file:
+    path: /etc/apt/apt.conf.d/99k8s-lab-proxy
+    state: absent
+  when: vm_proxy_url | length == 0
+
+- name: Populate /etc/hosts with static cluster node entries
+  ansible.builtin.blockinfile:
+    path: /etc/hosts
+    marker: "# {mark} K8S-LAB MANAGED HOSTS"
+    block: |
+      {{ cp_ip }} {{ cp_name }} {{ cp_name }}.lab.local
+      {% if cluster_mode != 'allinone' %}
+      {{ wk1_ip }} {{ wk1_name }} {{ wk1_name }}.lab.local
+      {{ wk2_ip }} {{ wk2_name }} {{ wk2_name }}.lab.local
+      {% endif %}
+
+- name: Disable swap immediately
+  ansible.builtin.command: swapoff -a
+  changed_when: false
+
+- name: Ensure swap is removed from /etc/fstab
+  ansible.builtin.replace:
+    path: /etc/fstab
+    regexp: '^([^#].*?\sswap\s+.*)$'
+    replace: '# \1'
+
+- name: Configure required kernel modules for Kubernetes
+  ansible.builtin.copy:
+    dest: /etc/modules-load.d/k8s.conf
+    mode: "0644"
+    content: |
+      overlay
+      br_netfilter
+
+- name: Load kernel modules immediately
+  ansible.builtin.command: "modprobe {{ item }}"
+  loop:
+    - overlay
+    - br_netfilter
+  changed_when: false
+
+- name: Configure sysctl parameters for Kubernetes networking
+  ansible.builtin.copy:
+    dest: /etc/sysctl.d/99-k8s.conf
+    mode: "0644"
+    content: |
+      net.bridge.bridge-nf-call-iptables  = 1
+      net.bridge.bridge-nf-call-ip6tables = 1
+      net.ipv4.ip_forward                 = 1
+      fs.inotify.max_user_instances       = 8192
+      fs.inotify.max_user_watches         = 524288
+
+- name: Apply sysctl settings
+  ansible.builtin.command: sysctl --system
+  changed_when: false
+
+- name: Install baseline OS packages (chrony, curl, gnupg, nfs-common, etc.)
+  ansible.builtin.apt:
+    update_cache: true
+    cache_valid_time: 3600
+    name:
+      - apt-transport-https
+      - ca-certificates
+      - curl
+      - gnupg
+      - lsb-release
+      - chrony
+      - conntrack
+      - socat
+      - ipset
+      - jq
+      - openssl
+      - nfs-common
+      - open-iscsi
+    state: present
+
+- name: Ensure chrony time sync is enabled and running
+  ansible.builtin.systemd:
+    name: chrony
+    enabled: true
+    state: started

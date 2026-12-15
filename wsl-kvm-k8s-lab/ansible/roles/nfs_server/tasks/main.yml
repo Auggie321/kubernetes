@@ -1,0 +1,52 @@
+---
+- name: Install nfs-kernel-server on control plane
+  ansible.builtin.apt:
+    name: nfs-kernel-server
+    state: present
+
+- name: Check if dedicated NFS data disk /dev/vdb exists
+  ansible.builtin.stat:
+    path: /dev/vdb
+  register: nfs_vdb
+
+- name: Format /dev/vdb as ext4 if unformatted
+  ansible.builtin.shell: |
+    if ! blkid /dev/vdb >/dev/null 2>&1; then
+      mkfs.ext4 -F /dev/vdb
+    fi
+  when: nfs_vdb.stat.exists
+  changed_when: false
+
+- name: Ensure /srv/nfs/k8s export directory exists
+  ansible.builtin.file:
+    path: /srv/nfs/k8s
+    state: directory
+    mode: "0777"
+
+- name: Mount /dev/vdb to /srv/nfs/k8s persistently
+  ansible.builtin.shell: |
+    if ! grep -q '/srv/nfs/k8s' /etc/fstab; then
+      echo '/dev/vdb /srv/nfs/k8s ext4 defaults 0 2' >> /etc/fstab
+    fi
+    mountpoint -q /srv/nfs/k8s || mount /srv/nfs/k8s
+    chmod 0777 /srv/nfs/k8s
+  when: nfs_vdb.stat.exists
+  changed_when: false
+
+- name: Configure /etc/exports for cluster subnet
+  ansible.builtin.lineinfile:
+    path: /etc/exports
+    regexp: '^/srv/nfs/k8s\s'
+    line: "/srv/nfs/k8s {{ vm_subnet }}(rw,sync,no_subtree_check,no_root_squash)"
+    create: true
+    mode: "0644"
+
+- name: Enable and restart nfs-kernel-server
+  ansible.builtin.systemd:
+    name: nfs-kernel-server
+    enabled: true
+    state: restarted
+
+- name: Export NFS shares
+  ansible.builtin.command: exportfs -ra
+  changed_when: false

@@ -1,0 +1,31 @@
+# Local user config (may contain private proxy / NAS settings)
+config.env
+
+# Runtime generated artifacts (SSH keys, kubeconfig, cloud-init ISOs, inventory, venv)
+.runtime/
+
+# Downloaded base images and binary caches
+.cache/
+
+# Offline pack payloads (keep only directory structure, README.md, and .gitkeep)
+offline_pack/images/*
+!offline_pack/images/.gitkeep
+offline_pack/tools/*
+!offline_pack/tools/.gitkeep
+offline_pack/containers/*
+!offline_pack/containers/.gitkeep
+offline_pack/packages/*
+!offline_pack/packages/.gitkeep
+
+# VM disks, ISOs, tarballs, and private keys
+*.qcow2
+*.img
+*.iso
+*.tar
+*.tar.gz
+*.tgz
+*.deb
+*.key
+*.pem
+kubeconfig
+id_ed25519*

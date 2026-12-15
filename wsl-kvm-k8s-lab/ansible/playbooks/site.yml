@@ -1,0 +1,42 @@
+---
+- name: Phase 1 - OS Baseline, Containerd, and Kubernetes Packages
+  hosts: k8s_cluster
+  become: true
+  roles:
+    - role: os_baseline
+      tags: [os, baseline]
+    - role: containerd
+      tags: [containerd, cri]
+    - role: k8s_packages
+      tags: [k8s_packages, packages]
+
+- name: Phase 2 - Optional Built-in NFS Server on Control Plane
+  hosts: control_plane
+  become: true
+  roles:
+    - role: nfs_server
+      when: storage_backend == 'nfs' and (external_nfs_server | length == 0)
+      tags: [nfs, storage]
+
+- name: Phase 3 - Custom 50-Year PKI and Control Plane Bootstrap
+  hosts: control_plane
+  become: true
+  roles:
+    - role: k8s_pki
+      tags: [pki, certs]
+    - role: k8s_control_plane
+      tags: [control_plane, kubeadm]
+
+- name: Phase 4 - Join Worker Nodes
+  hosts: workers
+  become: true
+  roles:
+    - role: k8s_worker
+      tags: [workers, join]
+
+- name: Phase 5 - Deploy Open-Source K8s Addons (CNI, Envoy Gateway, Storage, Metrics)
+  hosts: control_plane
+  become: false
+  roles:
+    - role: k8s_addons
+      tags: [addons]

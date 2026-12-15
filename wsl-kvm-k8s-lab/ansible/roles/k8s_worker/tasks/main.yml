@@ -1,0 +1,19 @@
+---
+- name: Check if worker node has already joined the cluster
+  ansible.builtin.stat:
+    path: /etc/kubernetes/kubelet.conf
+  register: worker_joined
+
+- name: Configure kubelet node-ip drop-in for worker
+  ansible.builtin.copy:
+    dest: /etc/default/kubelet
+    mode: "0644"
+    content: |
+      KUBELET_EXTRA_ARGS=--node-ip={{ ansible_host }}
+
+- name: Join worker node to Kubernetes cluster
+  ansible.builtin.command: "{{ hostvars[groups['control_plane'][0]]['k8s_join_command'] }}"
+  when: not worker_joined.stat.exists
+  environment:
+    NO_PROXY: "{{ no_proxy_list }}"
+    no_proxy: "{{ no_proxy_list }}"

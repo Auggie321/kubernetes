@@ -1,0 +1,117 @@
+---
+- name: Check if custom 50-year PKI is already generated
+  ansible.builtin.stat:
+    path: /etc/kubernetes/pki/ca.crt
+  register: existing_ca
+
+- name: Pre-generate 50-year ({{ cert_validity_days }} days) Kubernetes PKI & control-plane kubeconfigs
+  when: not existing_ca.stat.exists
+  ansible.builtin.shell: |
+    set -euo pipefail
+    DAYS="{{ cert_validity_days }}"
+    PKI_DIR="/etc/kubernetes/pki"
+    ETCD_DIR="${PKI_DIR}/etcd"
+    K8S_DIR="/etc/kubernetes"
+    CP_NAME="{{ cp_name }}"
+    CP_IP="{{ cp_ip }}"
+    # First IP of service CIDR (e.g. 10.96.0.0/16 -> 10.96.0.1)
+    K8S_SVC_IP="$(echo "{{ svc_cidr }}" | awk -F'[./]' '{print $1"."$2"."$3".1"}')"
+
+    mkdir -p "${PKI_DIR}" "${ETCD_DIR}"
+    TMP_DIR="$(mktemp -d)"
+    trap 'rm -rf "${TMP_DIR}"' EXIT
+
+    gen_ca() {
+      local out_base="$1" cn="$2"
+      openssl genrsa -out "${out_base}.key" 2048 2>/dev/null
+      chmod 600 "${out_base}.key"
+      cat > "${TMP_DIR}/ca.ext" <<EOF
+    [req]
+    distinguished_name = dn
+    x509_extensions = v3_ca
+    prompt = no
+    [dn]
+    CN = ${cn}
+    [v3_ca]
+    subjectKeyIdentifier = hash
+    authorityKeyIdentifier = keyid:always,issuer
+    basicConstraints = critical, CA:TRUE
+    keyUsage = critical, digitalSignature, keyEncipherment, keyCertSign
+    EOF
+      openssl req -x509 -new -nodes -key "${out_base}.key" -sha256 -days "${DAYS}" \
+        -config "${TMP_DIR}/ca.ext" -out "${out_base}.crt"
+      chmod 644 "${out_base}.crt"
+    }
+
+    sign_cert() {
+      local out_base="$1" ca_base="$2" subj="$3" eku="$4" san="${5:-}"
+      openssl genrsa -out "${out_base}.key" 2048 2>/dev/null
+      chmod 600 "${out_base}.key"
+      openssl req -new -key "${out_base}.key" -subj "${subj}" -out "${TMP_DIR}/cert.csr"
+      cat > "${TMP_DIR}/cert.ext" <<EOF
+    basicConstraints = critical, CA:FALSE
+    keyUsage = critical, digitalSignature, keyEncipherment
+    extendedKeyUsage = ${eku}
+    authorityKeyIdentifier = keyid,issuer
+    EOF
+      if [[ -n "${san}" ]]; then
+        echo "subjectAltName = ${san}" >> "${TMP_DIR}/cert.ext"
+      fi
+      openssl x509 -req -in "${TMP_DIR}/cert.csr" -CA "${ca_base}.crt" -CAkey "${ca_base}.key" \
+        -CAcreateserial -out "${out_base}.crt" -days "${DAYS}" -sha256 -extfile "${TMP_DIR}/cert.ext" 2>/dev/null
+      chmod 644 "${out_base}.crt"
+    }
+
+    gen_kubeconfig() {
+      local conf_file="$1" user_name="$2" subj="$3"
+      sign_cert "${TMP_DIR}/${user_name}" "${PKI_DIR}/ca" "${subj}" "clientAuth"
+      kubectl config set-cluster kubernetes \
+        --certificate-authority="${PKI_DIR}/ca.crt" \
+        --embed-certs=true \
+        --server="https://${CP_IP}:6443" \
+        --kubeconfig="${conf_file}" >/dev/null
+      kubectl config set-credentials "${user_name}" \
+        --client-certificate="${TMP_DIR}/${user_name}.crt" \
+        --client-key="${TMP_DIR}/${user_name}.key" \
+        --embed-certs=true \
+        --kubeconfig="${conf_file}" >/dev/null
+      kubectl config set-context "${user_name}@kubernetes" \
+        --cluster=kubernetes \
+        --user="${user_name}" \
+        --kubeconfig="${conf_file}" >/dev/null
+      kubectl config use-context "${user_name}@kubernetes" \
+        --kubeconfig="${conf_file}" >/dev/null
+      chmod 600 "${conf_file}"
+    }
+
+    # 1. Root CAs (50 years)
+    gen_ca "${PKI_DIR}/ca"             "kubernetes"
+    gen_ca "${PKI_DIR}/front-proxy-ca" "front-proxy-ca"
+    gen_ca "${ETCD_DIR}/ca"            "etcd-ca"
+
+    # 2. ServiceAccount signing keypair
+    openssl genrsa -out "${PKI_DIR}/sa.key" 2048 2>/dev/null
+    openssl rsa -in "${PKI_DIR}/sa.key" -pubout -out "${PKI_DIR}/sa.pub" 2>/dev/null
+    chmod 600 "${PKI_DIR}/sa.key"
+    chmod 644 "${PKI_DIR}/sa.pub"
+
+    # 3. API Server & Front Proxy leaf certificates (50 years)
+    APISERVER_SAN="DNS:kubernetes,DNS:kubernetes.default,DNS:kubernetes.default.svc,DNS:kubernetes.default.svc.cluster.local,DNS:${CP_NAME},DNS:${CP_NAME}.lab.local,IP:${K8S_SVC_IP},IP:${CP_IP},IP:127.0.0.1"
+    sign_cert "${PKI_DIR}/apiserver"                "${PKI_DIR}/ca"             "/CN=kube-apiserver"                                   "serverAuth" "${APISERVER_SAN}"
+    sign_cert "${PKI_DIR}/apiserver-kubelet-client" "${PKI_DIR}/ca"             "/O=kubeadm:cluster-admins/CN=kube-apiserver-kubelet-client" "clientAuth"
+    sign_cert "${PKI_DIR}/front-proxy-client"       "${PKI_DIR}/front-proxy-ca" "/CN=front-proxy-client"                               "clientAuth"
+
+    # 4. Etcd leaf certificates (50 years)
+    ETCD_SAN="DNS:localhost,DNS:${CP_NAME},DNS:${CP_NAME}.lab.local,IP:${CP_IP},IP:127.0.0.1,IP:::1"
+    sign_cert "${ETCD_DIR}/server"             "${ETCD_DIR}/ca" "/CN=${CP_NAME}"                 "serverAuth,clientAuth" "${ETCD_SAN}"
+    sign_cert "${ETCD_DIR}/peer"               "${ETCD_DIR}/ca" "/CN=${CP_NAME}"                 "serverAuth,clientAuth" "${ETCD_SAN}"
+    sign_cert "${ETCD_DIR}/healthcheck-client" "${ETCD_DIR}/ca" "/O=system:masters/CN=kube-etcd-healthcheck-client" "clientAuth"
+    sign_cert "${PKI_DIR}/apiserver-etcd-client" "${ETCD_DIR}/ca" "/O=system:masters/CN=kube-apiserver-etcd-client" "clientAuth"
+
+    # 5. Control-plane kubeconfigs (50 years)
+    gen_kubeconfig "${K8S_DIR}/admin.conf"              "kubernetes-admin"              "/O=system:masters/CN=kubernetes-admin"
+    gen_kubeconfig "${K8S_DIR}/super-admin.conf"        "kubernetes-super-admin"        "/O=system:masters/CN=kubernetes-super-admin"
+    gen_kubeconfig "${K8S_DIR}/controller-manager.conf" "system:kube-controller-manager" "/CN=system:kube-controller-manager"
+    gen_kubeconfig "${K8S_DIR}/scheduler.conf"          "system:kube-scheduler"         "/CN=system:kube-scheduler"
+  args:
+    executable: /bin/bash
