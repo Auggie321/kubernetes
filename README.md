@@ -1,13 +1,13 @@
 # Kubernetes 学习与实战笔记
 
-个人 Kubernetes 精简实战文档、Helm v3 速查与常用运维脚本（适配现代 Kubernetes 1.26+ / 1.30+ 环境）。
+个人 Kubernetes 精简实战文档、Helm（v3 / v4）速查与常用运维脚本（适配现代 Kubernetes 1.26+ / 1.30+ 环境）。
 
 ## 目录导航
 
 | 目录 / 文件 | 说明 | 状态 |
 | :--- | :--- | :--- |
 | [wsl-k8s/README.md](./wsl-k8s/README.md) | **WSL2 内部安装部署 Kubernetes 实战文档** | 预留位置（待补充） |
-| [helm/README.md](./helm/README.md) | Helm v3 仓库管理、Release 生命周期与 Chart 调试速查 | 已更新 |
+| [helm/README.md](./helm/README.md) | Helm v3 / v4 速查指南及 v2 / v3 / v4 版本演进对比 | 已更新 |
 | [scripts/delete_stuck_ns.sh](./scripts/delete_stuck_ns.sh) | 实用运维脚本：强制清理卡死在 `Terminating` 的 Namespace | 已更新 |
 
 ## 常用集群基础操作速查
